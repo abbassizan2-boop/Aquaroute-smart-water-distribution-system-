@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AquaRoute: smart water distribution</title>
+<meta name="description" content="Register water requests, track availability, prioritise shortages and find efficient tanker routes. Built on a graph, a priority queue, a queue and a hash table, with a step-by-step searching and sorting lab.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 3C11 10 7 14.500 7 19.500a9 9 0 0 0 18 0C25 14.500 21 10 16 3z' fill='%231f64bf'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="aqua.css">
+<script src="js/theme-init.js"></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 3C11 10 7 14.5 7 19.5a9 9 0 0 0 18 0C25 14.5 21 10 16 3z" class="logo-drop"/><path d="M12 20.5a4.5 4.5 0 0 0 4 4" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" opacity=".8"/></svg>
+    <span>AquaRoute</span>
+  </div>
+  <nav class="tabs" role="tablist" aria-label="Sections">
+    <button role="tab" id="tab-network" aria-controls="view-network" aria-selected="true" data-view="network">Network</button>
+    <button role="tab" id="tab-requests" aria-controls="view-requests" aria-selected="false" data-view="requests">Requests</button>
+    <button role="tab" id="tab-structures" aria-controls="view-structures" aria-selected="false" data-view="structures">Structures</button>
+    <button role="tab" id="tab-visualize" aria-controls="view-visualize" aria-selected="false" data-view="visualize">Search &amp; sort</button>
+    <button role="tab" id="tab-compare" aria-controls="view-compare" aria-selected="false" data-view="compare">Compare</button>
+    <button role="tab" id="tab-complexity" aria-controls="view-complexity" aria-selected="false" data-view="complexity">Complexity</button>
+  </nav>
+  <button class="btn ghost" id="theme-toggle" type="button" aria-label="Switch colour theme">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+    <span>Theme</span>
+  </button>
+</header>
+
+<main>
+<!-- ============================================================== NETWORK -->
+<section id="view-network" class="view" role="tabpanel" aria-labelledby="tab-network">
+  <div class="aq">
+    <div class="aq-top">
+      <div class="tiles" id="tiles" aria-live="polite"></div>
+      <div class="aq-actions">
+        <span class="day-chip" id="day-chip"></span>
+        <button class="btn" id="btn-day" type="button" title="Sources refill, tankers return, waiting requests are re-scored">Next day</button>
+        <button class="btn ghost" id="btn-reset" type="button">Reset demo</button>
+      </div>
+    </div>
+    <p id="aq-error" class="error" role="alert" hidden></p>
+    <div class="aq-grid">
+      <section class="map-card" aria-label="Pipe network map">
+        <div class="map-head">
+          <h1>Neelum Valley water network</h1>
+          <p>Click an area to request water. Click a pipe to close or reopen it and watch routes change.</p>
+        </div>
+        <div id="map" class="map"></div>
+        <ul class="map-key" id="map-key" aria-label="Map key"></ul>
+      </section>
+      <aside class="aq-side">
+        <section class="card" id="next-card" aria-live="polite"></section>
+        <section class="card" id="area-card"></section>
+        <section class="card" id="tour-card">
+          <h2>Plan a tanker tour</h2>
+          <p class="fine">One tanker, several stops. The planner always drives to the nearest unvisited stop (a graph search from each stop) and shows what that saves.</p>
+          <div class="field"><label for="tour-start">Leave from</label><select id="tour-start"></select></div>
+          <fieldset class="chips" id="tour-stops"><legend>Stops</legend></fieldset>
+          <button class="btn primary" id="btn-tour" type="button">Plan tour</button>
+          <div id="tour-out" class="tour-out" aria-live="polite"></div>
+        </section>
+      </aside>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================= REQUESTS -->
+<section id="view-requests" class="view" role="tabpanel" aria-labelledby="tab-requests" hidden>
+  <div class="rq">
+    <section class="card register">
+      <h2>Register a water request</h2>
+      <form id="req-form" novalidate>
+        <div class="field"><label for="rq-area">Area</label><select id="rq-area" required></select></div>
+        <div class="field"><label for="rq-litres">Litres needed</label><input id="rq-litres" type="number" min="500" max="200000" step="500" value="12000" required></div>
+        <div class="two">
+          <div class="field"><label for="rq-urgency">Urgency</label>
+            <select id="rq-urgency"><option value="1">1 · Low</option><option value="2">2 · Minor</option><option value="3" selected>3 · Normal</option><option value="4">4 · High</option><option value="5">5 · Critical</option></select></div>
+          <div class="field"><label for="rq-reason">Reason</label><select id="rq-reason"></select></div>
+        </div>
+        <button class="btn primary" type="submit">Register request</button>
+        <p id="rq-error" class="error" role="alert" hidden></p>
+      </form>
+      <h3>How the priority score is made</h3>
+      <p class="fine">Out of 100. Waiting time is the fairness term: it lifts a low-priority request a little each day so it is never forgotten.</p>
+      <ul class="weights" id="weights"></ul>
+    </section>
+
+    <section class="pipeline" aria-label="Request pipeline">
+      <div class="lane card">
+        <header><h2>1. Intake queue</h2><p>First come, first served. A queue (linked list): add at the back, take from the front.</p></header>
+        <ol class="rlist" id="intake-list"></ol>
+        <footer><button class="btn primary" id="btn-process" type="button">Score and queue all</button></footer>
+      </div>
+      <div class="lane card">
+        <header><h2>2. Priority queue</h2><p>Most urgent first. A binary heap: the next tanker always goes to the top.</p></header>
+        <ol class="rlist" id="pq-list"></ol>
+        <footer>
+          <button class="btn primary" id="btn-dispatch2" type="button">Dispatch next</button>
+          <button class="btn" id="btn-dispatch-all" type="button">Dispatch up to 10</button>
+        </footer>
+      </div>
+    </section>
+
+    <section class="card wide">
+      <h2>Tankers <span class="hint">a queue too: the tanker at the front goes next, then joins the back</span></h2>
+      <div id="fleet" class="fleet"></div>
+    </section>
+    <section class="card wide">
+      <h2>All requests</h2>
+      <div class="table-wrap"><table class="data" id="req-table"></table></div>
+    </section>
+    <section class="card wide">
+      <h2>Activity</h2>
+      <ol class="log" id="log"></ol>
+    </section>
+  </div>
+</section>
+
+<!-- ============================================================ STRUCTURES -->
+<section id="view-structures" class="view" role="tabpanel" aria-labelledby="tab-structures" hidden>
+  <div class="sx">
+    <header class="sx-head">
+      <h1>The data structures behind it</h1>
+      <p>Everything on the other tabs runs on these four, written from scratch in Python (no <code>heapq</code>, no <code>collections.deque</code>). Here you can see them as they really are right now.</p>
+      <div class="table-wrap"><table class="data glance">
+        <thead><tr><th scope="col">Structure</th><th scope="col">What it does in AquaRoute</th><th scope="col">Cost</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Hash table</th><td>Finds an area or request by id</td><td>O(1) average lookup, insert, delete</td></tr>
+          <tr><th scope="row">Queue</th><td>Intake order of requests; the tanker rotation; the frontier of breadth-first search</td><td>O(1) enqueue and dequeue</td></tr>
+          <tr><th scope="row">Priority queue</th><td>Decides which request is served next; also drives Dijkstra and Prim</td><td>O(log n) push and pop, O(n) rebuild</td></tr>
+          <tr><th scope="row">Graph</th><td>Pipes and junctions: nearest source, shortest route, tanker tours, areas cut off by closed pipes</td><td>Dijkstra O((V+E) log V), BFS O(V+E)</td></tr>
+        </tbody>
+      </table></div>
+    </header>
+
+    <section class="card" id="hash-card">
+      <h2>Hash table: the area registry</h2>
+      <p class="fine">Each key goes through a hash function to pick a bucket. Keys that share a bucket form a chain.</p>
+      <form id="find-form" class="find-form" novalidate>
+        <label for="find-q">Look up an area id</label>
+        <div class="row"><input id="find-q" type="text" value="market-square" autocomplete="off" spellcheck="false"><button class="btn primary" type="submit">Look up</button></div>
+      </form>
+      <div id="find-out" class="find-out" aria-live="polite"></div>
+      <dl class="hstats" id="hash-stats"></dl>
+      <div id="buckets" class="buckets"></div>
+    </section>
+
+    <section class="card" id="heap-card">
+      <h2>Priority queue: the binary heap</h2>
+      <p class="fine">Pending requests as a tree. A parent always scores at least as high as its children, so the top is the next to be served.</p>
+      <div id="heap-tree" class="heap-tree"></div>
+      <p class="fine" id="heap-array"></p>
+    </section>
+
+    <section class="card wide" id="algo-card">
+      <h2>Graph algorithms, step by step</h2>
+      <div class="algo-bar">
+        <div class="field"><label for="ga-kind">Algorithm</label>
+          <select id="ga-kind"><option value="dijkstra">Dijkstra: shortest route</option><option value="bfs">Breadth-first: fewest pipe segments</option><option value="prim">Prim: cheapest pipe backbone</option></select></div>
+        <div class="field"><label for="ga-src" id="ga-src-l">From</label><select id="ga-src"></select></div>
+        <div class="field" id="ga-dst-f"><label for="ga-dst">To</label><select id="ga-dst"></select></div>
+        <button class="btn primary" id="ga-run" type="button">Run</button>
+      </div>
+      <p id="ga-error" class="error" role="alert" hidden></p>
+      <div class="ga-grid">
+        <div id="ga-map" class="map small"></div>
+        <div class="ga-side">
+          <p id="ga-narration" class="narration" aria-live="polite">Choose an algorithm and press Run.</p>
+          <div class="ga-ds" id="ga-ds"></div>
+          <div class="ga-controls">
+            <button class="icon-btn" id="ga-back" type="button" aria-label="Previous step">&#9664;</button>
+            <button class="btn" id="ga-play" type="button">Play</button>
+            <button class="icon-btn" id="ga-next" type="button" aria-label="Next step">&#9654;</button>
+            <input id="ga-scrub" type="range" min="0" max="0" value="0" aria-label="Step">
+            <output id="ga-count">0 / 0</output>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+</section>
+
+<!-- ============================================================ VISUALIZE -->
+<section id="view-visualize" class="view" role="tabpanel" aria-labelledby="tab-visualize" hidden>
+  <div class="layout">
+    <aside class="rail" aria-label="Algorithm and data">
+      <div id="algo-groups"></div>
+      <form id="data-form" class="data-form" novalidate>
+        <label for="data-input">Your numbers <span class="hint">commas or spaces</span></label>
+        <textarea id="data-input" rows="3" spellcheck="false" autocomplete="off"></textarea>
+        <div class="row">
+          <label class="inline">Count <input id="gen-n" type="number" min="2" max="150" value="16"></label>
+          <label class="inline grow">Pattern <select id="gen-kind"></select></label>
+        </div>
+        <div class="row">
+          <button type="button" id="btn-generate" class="btn">Generate</button>
+          <button type="submit" class="btn primary">Use these numbers</button>
+        </div>
+        <button type="button" id="btn-aqua-data" class="btn">Use AquaRoute shortages <span class="hint">(thousand litres per area)</span></button>
+        <div id="target-field" hidden>
+          <label for="target-input">Number to find</label>
+          <div class="row">
+            <input id="target-input" type="number" step="any">
+            <button type="button" id="btn-target" class="btn">Pick one</button>
+          </div>
+        </div>
+        <p id="form-error" class="error" role="alert" hidden></p>
+      </form>
+    </aside>
+
+    <div class="stage-col">
+      <div class="stage-head">
+        <h1 id="algo-title">Quick sort</h1>
+        <p id="algo-summary"></p>
+        <p id="notice" class="notice" hidden></p>
+      </div>
+      <div class="stage" id="stage" aria-label="Animated array"></div>
+      <ul class="key" aria-label="Colour key" id="key"></ul>
+      <p id="narration" class="narration" aria-live="polite"></p>
+      <div class="controls">
+        <button class="icon-btn" id="b-reset" type="button" aria-label="Back to start" title="Back to start">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5v14M19 5l-9 7 9 7z"/></svg></button>
+        <button class="icon-btn" id="b-prev" type="button" aria-label="Step back" title="Step back (left arrow)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-8 7 8 7"/></svg></button>
+        <button class="play-btn" id="b-play" type="button" aria-label="Play" title="Play or pause (space)">
+          <svg viewBox="0 0 24 24" aria-hidden="true" class="i-play"><path d="M8 5v14l11-7z"/></svg>
+          <svg viewBox="0 0 24 24" aria-hidden="true" class="i-pause"><path d="M8 5v14M16 5v14"/></svg>
+          <span id="play-label">Play</span></button>
+        <button class="icon-btn" id="b-next" type="button" aria-label="Step forward" title="Step forward (right arrow)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l8 7-8 7"/></svg></button>
+        <button class="icon-btn" id="b-end" type="button" aria-label="Skip to the end" title="Skip to the end">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 5v14M5 5l9 7-9 7z"/></svg></button>
+        <label class="speed">Speed <input id="speed" type="range" min="1" max="10" value="5" aria-label="Animation speed"></label>
+      </div>
+      <div class="scrub-row">
+        <input id="scrub" type="range" min="0" max="0" value="0" aria-label="Position in the run">
+        <output id="step-count">Step 0 of 0</output>
+      </div>
+    </div>
+
+    <aside class="side" aria-label="Algorithm details">
+      <section>
+        <h2>Pseudocode</h2>
+        <ol id="pseudo" class="code"></ol>
+      </section>
+      <section>
+        <h2>This run</h2>
+        <dl id="stats" class="stats"></dl>
+        <p class="fine" id="stats-note"></p>
+      </section>
+      <section>
+        <h2>Complexity</h2>
+        <table class="mini-cx" id="mini-cx"></table>
+        <p class="pills" id="pills"></p>
+      </section>
+    </aside>
+  </div>
+</section>
+
+<!-- ============================================================= COMPARE -->
+<section id="view-compare" class="view" role="tabpanel" aria-labelledby="tab-compare" hidden>
+  <div class="page">
+    <header class="page-head">
+      <h1>Compare performance</h1>
+      <p>Each algorithm runs in Python on identical input. Comparison, swap and write counts are exact. Times are wall-clock and include the cost of counting, so they are fair between algorithms but slower than plain Python.</p>
+    </header>
+
+    <section class="block">
+      <div class="block-head">
+        <h2>Same input, side by side</h2>
+        <form id="same-form" class="inline-form">
+          <label class="inline">Count <input id="same-n" type="number" min="2" max="2000" value="500"></label>
+          <label class="inline">Pattern <select id="same-kind"></select></label>
+          <button class="btn primary" type="submit">Run comparison</button>
+          <button class="btn" type="button" id="same-mine">Use my array from Visualize</button>
+        </form>
+      </div>
+      <p id="same-summary" class="lede"></p>
+      <div class="bars3">
+        <div><h3>Execution time</h3><div id="bar-time"></div></div>
+        <div><h3>Comparisons</h3><div id="bar-cmp"></div></div>
+        <div><h3>Swaps</h3><div id="bar-swap"></div></div>
+      </div>
+      <p class="fine" id="same-note"></p>
+    </section>
+
+    <section class="block">
+      <div class="block-head">
+        <h2>Sorting: growth as the input gets bigger</h2>
+        <form id="sweep-form" class="inline-form">
+          <label class="inline">Sizes <input id="sweep-sizes" type="text" value="50, 100, 200, 400, 700, 1000" size="26"></label>
+          <label class="inline">Pattern <select id="sweep-kind"></select></label>
+          <button class="btn primary" type="submit">Run benchmark</button>
+        </form>
+      </div>
+      <div class="toolbar">
+        <div class="seg" id="sweep-metric" role="group" aria-label="Measure"></div>
+        <div class="seg" id="sweep-scale" role="group" aria-label="Scale">
+          <button type="button" data-v="linear" aria-pressed="true">Linear</button>
+          <button type="button" data-v="log" aria-pressed="false">Log</button>
+        </div>
+        <div class="seg" id="sweep-view" role="group" aria-label="View">
+          <button type="button" data-v="chart" aria-pressed="true">Chart</button>
+          <button type="button" data-v="table" aria-pressed="false">Table</button>
+        </div>
+      </div>
+      <div id="sweep-chart" class="chart"></div>
+      <p class="error" id="sweep-error" role="alert" hidden></p>
+    </section>
+
+    <section class="block">
+      <div class="block-head">
+        <h2>Searching: linear vs binary</h2>
+        <form id="search-form" class="inline-form">
+          <label class="inline">Sizes <input id="search-sizes" type="text" value="100, 1000, 5000, 10000, 25000, 50000" size="30"></label>
+          <button class="btn primary" type="submit">Run benchmark</button>
+        </form>
+      </div>
+      <p class="lede">Searches run on sorted data. Binary search needs a sorted array; linear search does not.</p>
+      <div class="toolbar">
+        <div class="seg" id="search-metric" role="group" aria-label="Measure"></div>
+        <div class="seg" id="search-scale" role="group" aria-label="Scale">
+          <button type="button" data-v="linear" aria-pressed="true">Linear</button>
+          <button type="button" data-v="log" aria-pressed="false">Log</button>
+        </div>
+        <div class="seg" id="search-view" role="group" aria-label="View">
+          <button type="button" data-v="chart" aria-pressed="true">Chart</button>
+          <button type="button" data-v="table" aria-pressed="false">Table</button>
+        </div>
+      </div>
+      <div id="search-chart" class="chart"></div>
+      <p class="error" id="search-error" role="alert" hidden></p>
+    </section>
+  </div>
+</section>
+
+<!-- =========================================================== COMPLEXITY -->
+<section id="view-complexity" class="view" role="tabpanel" aria-labelledby="tab-complexity" hidden>
+  <div class="page">
+    <header class="page-head">
+      <h1>Time and space complexity</h1>
+      <p>Pick a row to see why its best, average and worst cases differ, then run the algorithm on purpose-built inputs and watch the counts follow the theory.</p>
+    </header>
+
+    <section class="block">
+      <h2>All algorithms</h2>
+      <div class="table-wrap"><table class="cx" id="cx-table"></table></div>
+    </section>
+
+    <section class="block" id="case-block">
+      <div class="block-head">
+        <h2 id="case-title">Best, average and worst case</h2>
+        <form id="case-form" class="inline-form">
+          <label class="inline">Sizes <input id="case-sizes" type="text" value="25, 50, 100, 200, 400, 800" size="26"></label>
+          <button class="btn primary" type="submit">Run cases</button>
+        </form>
+      </div>
+      <div class="case-notes" id="case-notes"></div>
+      <div class="toolbar">
+        <div class="seg" id="case-metric" role="group" aria-label="Measure"></div>
+        <div class="seg" id="case-scale" role="group" aria-label="Scale">
+          <button type="button" data-v="linear" aria-pressed="true">Linear</button>
+          <button type="button" data-v="log" aria-pressed="false">Log</button>
+        </div>
+        <div class="seg" id="case-view" role="group" aria-label="View">
+          <button type="button" data-v="chart" aria-pressed="true">Chart</button>
+          <button type="button" data-v="table" aria-pressed="false">Table</button>
+        </div>
+      </div>
+      <div id="case-chart" class="chart"></div>
+      <p class="error" id="case-error" role="alert" hidden></p>
+    </section>
+
+    <section class="block">
+      <h2>How the growth classes compare</h2>
+      <p class="lede">Operations needed as the input size n doubles. This is the shape behind every row above.</p>
+      <div class="toolbar">
+        <div class="seg" id="growth-scale" role="group" aria-label="Scale">
+          <button type="button" data-v="linear" aria-pressed="false">Linear</button>
+          <button type="button" data-v="log" aria-pressed="true">Log</button>
+        </div>
+      </div>
+      <div id="growth-chart" class="chart"></div>
+    </section>
+  </div>
+</section>
+</main>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

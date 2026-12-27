@@ -1,0 +1,8 @@
+services:
+  aquaroute:
+    build: .
+    ports: ["8000:8000"]
+    volumes: ["aquaroute-data:/data"]
+    restart: unless-stopped
+volumes:
+  aquaroute-data:
